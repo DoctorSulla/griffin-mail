@@ -12,7 +12,9 @@ use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json;
 use sqlx::prelude::FromRow;
-use std::sync::Once;
+use std::sync::{Arc, Once};
+
+const VALID_TURNSTILE_TOKEN: &str = "valid-turnstile-token";
 
 static INIT: Once = Once::new();
 
@@ -36,10 +38,46 @@ struct Code {
     used: bool,
 }
 
+async fn spawn_mock_turnstile_server() -> String {
+    let app = axum::Router::new().route(
+        "/turnstile/v0/siteverify",
+        axum::routing::post(
+            |axum::Json(payload): axum::Json<serde_json::Value>| async move {
+                let valid_secret = payload
+                    .get("secret")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
+                let valid_token = payload
+                    .get("response")
+                    .and_then(|v| v.as_str())
+                    .map(|t| t == VALID_TURNSTILE_TOKEN)
+                    .unwrap_or(false);
+                axum::Json(serde_json::json!({ "success": valid_secret && valid_token }))
+            },
+        ),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    format!("http://127.0.0.1:{port}/turnstile/v0/siteverify")
+}
+
 async fn run_test_app() -> u16 {
     init_tracing();
 
-    let state = get_app_state().await;
+    let mock_turnstile_url = spawn_mock_turnstile_server().await;
+    let mut state = get_app_state().await;
+    Arc::get_mut(&mut state)
+        .expect("fresh AppState should have a single owner")
+        .config
+        .server
+        .turnstile_verify_url = mock_turnstile_url;
     let app = get_app(state.clone());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -96,6 +134,7 @@ async fn create_valid_reg(port: u16) -> (String, String, String, Response) {
         email: email.clone(),
         password: password.clone(),
         confirm_password: password.clone(),
+        cf_token: Some(VALID_TURNSTILE_TOKEN.to_string()),
         sub: None,
     };
     let registration_request = serde_json::to_string(&registration_request).unwrap();
@@ -163,6 +202,7 @@ async fn register_username_too_short() {
         email: "john@doe.gmail.com".to_string(),
         password: "TestPassword".to_string(),
         confirm_password: "TestPassword".to_string(),
+        cf_token: Some(VALID_TURNSTILE_TOKEN.to_string()),
         sub: None,
     };
     let registration_request = serde_json::to_string(&registration_request).unwrap();
@@ -187,6 +227,7 @@ async fn register_username_too_long() {
         email: "john@doe.gmail.com".to_string(),
         password: "TestPassword".to_string(),
         confirm_password: "TestPassword".to_string(),
+        cf_token: Some(VALID_TURNSTILE_TOKEN.to_string()),
         sub: None,
     };
     let registration_request = serde_json::to_string(&registration_request).unwrap();
@@ -211,6 +252,7 @@ async fn register_invalid_email() {
         email: "johndoe.gmail.com".to_string(),
         password: "TestPassword".to_string(),
         confirm_password: "TestPassword".to_string(),
+        cf_token: Some(VALID_TURNSTILE_TOKEN.to_string()),
         sub: None,
     };
     let registration_request = serde_json::to_string(&registration_request).unwrap();
@@ -235,6 +277,7 @@ async fn register_non_matching_passwords() {
         email: "john@doe.gmail.com".to_string(),
         password: "TestPasswor".to_string(),
         confirm_password: "TestPassword".to_string(),
+        cf_token: Some(VALID_TURNSTILE_TOKEN.to_string()),
         sub: None,
     };
     let registration_request = serde_json::to_string(&registration_request).unwrap();
@@ -259,6 +302,7 @@ async fn register_password_too_short() {
         email: "john@doe.gmail.com".to_string(),
         password: "TestPas".to_string(),
         confirm_password: "TestPas".to_string(),
+        cf_token: Some(VALID_TURNSTILE_TOKEN.to_string()),
         sub: None,
     };
     let registration_request = serde_json::to_string(&registration_request).unwrap();
@@ -283,6 +327,7 @@ async fn register_password_too_long() {
         email: "john@doe.gmail.com".to_string(),
         password: "aabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxybcdefghijklmnopqrstuvwxya".to_string(),
         confirm_password: "aabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxybcdefghijklmnopqrstuvwxya".to_string(),
+        cf_token: Some(VALID_TURNSTILE_TOKEN.to_string()),
         sub: None,
     };
     let registration_request = serde_json::to_string(&registration_request).unwrap();
@@ -295,6 +340,70 @@ async fn register_password_too_long() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn register_missing_turnstile_token() {
+    let port = run_test_app().await;
+    let client = Client::new();
+    let url = format!("{}:{}/account/register", SERVER_URL, port);
+    let registration_request = RegistrationDetails {
+        username: "JohnDoe".to_string(),
+        email: "john@doe.gmail.com".to_string(),
+        password: "TestPassword".to_string(),
+        confirm_password: "TestPassword".to_string(),
+        cf_token: None,
+        sub: None,
+    };
+    let registration_request = serde_json::to_string(&registration_request).unwrap();
+
+    let response = client
+        .post(url)
+        .body(registration_request)
+        .header("Content-Type", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let body: ApiResponse = response.json().await.unwrap();
+    assert_eq!(body.response_type, ResponseType::Error);
+    assert_eq!(
+        body.message,
+        "Failed to validate Cloudflare turnstile token"
+    );
+}
+
+#[tokio::test]
+async fn register_invalid_turnstile_token() {
+    let port = run_test_app().await;
+    let client = Client::new();
+    let url = format!("{}:{}/account/register", SERVER_URL, port);
+    let registration_request = RegistrationDetails {
+        username: "JohnDoe".to_string(),
+        email: "john@doe.gmail.com".to_string(),
+        password: "TestPassword".to_string(),
+        confirm_password: "TestPassword".to_string(),
+        cf_token: Some("invalid-turnstile-token".to_string()),
+        sub: None,
+    };
+    let registration_request = serde_json::to_string(&registration_request).unwrap();
+
+    let response = client
+        .post(url)
+        .body(registration_request)
+        .header("Content-Type", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let body: ApiResponse = response.json().await.unwrap();
+    assert_eq!(body.response_type, ResponseType::Error);
+    assert_eq!(
+        body.message,
+        "Failed to validate Cloudflare turnstile token"
+    );
 }
 
 #[tokio::test]

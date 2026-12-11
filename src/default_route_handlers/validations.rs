@@ -1,8 +1,71 @@
 use crate::AppState;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::{Level, event};
+use uuid::Uuid;
+
+#[derive(Serialize, Deserialize)]
+struct CfValidationRequest {
+    secret: String,
+    response: String,
+    idempotency_key: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CfValidationResponse {
+    success: bool,
+}
 
 use super::ErrorList;
+
+pub async fn validate_cf_token(
+    cf_token: &Option<String>,
+    state: Arc<AppState>,
+) -> Result<bool, ErrorList> {
+    verify_cf_token_with_endpoint(
+        cf_token,
+        state.config.server.turnstile_secret.as_deref(),
+        &state.config.server.turnstile_verify_url,
+    )
+    .await
+}
+
+async fn verify_cf_token_with_endpoint(
+    cf_token: &Option<String>,
+    turnstile_secret: Option<&str>,
+    endpoint: &str,
+) -> Result<bool, ErrorList> {
+    let Some(token) = cf_token.as_ref() else {
+        return Err(ErrorList::InvalidTurnstileToken);
+    };
+
+    let Some(secret) = turnstile_secret else {
+        return Err(ErrorList::InvalidTurnstileToken);
+    };
+
+    let cf_validation_request = CfValidationRequest {
+        secret: secret.to_string(),
+        response: token.clone(),
+        idempotency_key: Uuid::new_v4(),
+    };
+
+    let client = reqwest::Client::new();
+    let res: CfValidationResponse = client
+        .post(endpoint)
+        .json(&cf_validation_request)
+        .send()
+        .await
+        .map_err(|_e| ErrorList::InvalidTurnstileToken)?
+        .json()
+        .await
+        .map_err(|_e| ErrorList::InvalidTurnstileToken)?;
+
+    if res.success {
+        Ok(true)
+    } else {
+        Err(ErrorList::InvalidTurnstileToken)
+    }
+}
 
 pub fn validate_email(email: &str) -> Result<bool, ErrorList> {
     if email.contains('@') && email.len() > 3 && email.len() <= 254 {
@@ -69,6 +132,35 @@ pub async fn is_unique(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{Json, Router, routing::post};
+    use std::sync::Mutex;
+
+    async fn spawn_mock_siteverify(
+        success: bool,
+    ) -> (String, Arc<Mutex<Option<CfValidationRequest>>>) {
+        let captured = Arc::new(Mutex::new(None));
+        let captured_for_handler = captured.clone();
+
+        let app = Router::new().route(
+            "/siteverify",
+            post(move |Json(req): Json<CfValidationRequest>| {
+                let captured = captured_for_handler.clone();
+                async move {
+                    *captured.lock().unwrap() = Some(req);
+                    Json(CfValidationResponse { success })
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        (format!("http://127.0.0.1:{port}/siteverify"), captured)
+    }
 
     #[test]
     fn password_policy_rejects_empty_passwords() {
@@ -76,5 +168,85 @@ mod tests {
             validate_password(""),
             Err(ErrorList::InvalidPassword)
         ));
+    }
+
+    #[tokio::test]
+    async fn turnstile_validation_rejects_missing_token() {
+        let result = verify_cf_token_with_endpoint(
+            &None,
+            Some("test-secret"),
+            "http://127.0.0.1:1/siteverify",
+        )
+        .await;
+
+        assert!(matches!(result, Err(ErrorList::InvalidTurnstileToken)));
+    }
+
+    #[tokio::test]
+    async fn turnstile_validation_rejects_missing_secret() {
+        let result = verify_cf_token_with_endpoint(
+            &Some("test-token".to_string()),
+            None,
+            "http://127.0.0.1:1/siteverify",
+        )
+        .await;
+
+        assert!(matches!(result, Err(ErrorList::InvalidTurnstileToken)));
+    }
+
+    #[tokio::test]
+    async fn turnstile_validation_succeeds_when_siteverify_returns_true() {
+        let (endpoint, captured) = spawn_mock_siteverify(true).await;
+
+        let result = verify_cf_token_with_endpoint(
+            &Some("valid-token".to_string()),
+            Some("test-secret"),
+            &endpoint,
+        )
+        .await;
+
+        assert!(matches!(result, Ok(true)));
+
+        let req = captured
+            .lock()
+            .unwrap()
+            .take()
+            .expect("mock siteverify should have received a request");
+        assert_eq!(req.secret, "test-secret");
+        assert_eq!(req.response, "valid-token");
+        assert!(!req.idempotency_key.is_nil());
+    }
+
+    #[tokio::test]
+    async fn turnstile_validation_rejects_when_siteverify_returns_false() {
+        let (endpoint, _captured) = spawn_mock_siteverify(false).await;
+
+        let result = verify_cf_token_with_endpoint(
+            &Some("invalid-token".to_string()),
+            Some("test-secret"),
+            &endpoint,
+        )
+        .await;
+
+        assert!(matches!(result, Err(ErrorList::InvalidTurnstileToken)));
+    }
+
+    #[tokio::test]
+    async fn turnstile_validation_rejects_invalid_siteverify_response() {
+        let app = Router::new().route("/siteverify", post(|| async { "not json" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let result = verify_cf_token_with_endpoint(
+            &Some("valid-token".to_string()),
+            Some("test-secret"),
+            &format!("http://127.0.0.1:{port}/siteverify"),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ErrorList::InvalidTurnstileToken)));
     }
 }

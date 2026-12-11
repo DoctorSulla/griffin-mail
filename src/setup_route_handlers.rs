@@ -207,6 +207,8 @@ mod tests {
                     email_tld: String::from("tld.com"),
                     no_reply_email_prefix: String::from("no-reply"),
                     registration_email_prefix: String::from("registration"),
+                    turnstile_secret: None,
+                    turnstile_verify_url: String::new(),
                 },
                 database: DatabaseConfig {
                     pool_size: 1,
@@ -313,6 +315,7 @@ mod tests {
                 email: "admin@example.com".to_string(),
                 password: "password123".to_string(),
                 confirm_password: "password123".to_string(),
+                cf_token: None,
                 sub: None,
             }),
         )
@@ -356,6 +359,7 @@ mod tests {
                 email: "admin@example.com".to_string(),
                 password: "password123".to_string(),
                 confirm_password: "password123".to_string(),
+                cf_token: None,
                 sub: None,
             }),
         )

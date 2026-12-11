@@ -71,6 +71,8 @@ pub struct AppError(anyhow::Error);
 // Errors specific to our app
 #[derive(Error, Debug)]
 pub enum ErrorList {
+    #[error("Failed to validate Cloudflare turnstile token")]
+    InvalidTurnstileToken,
     #[error("Email must contain an @, be greater than 3 characters and less than 300 characters")]
     InvalidEmail,
     #[error("Password must be between 8 and 100 characters")]
@@ -211,6 +213,7 @@ pub struct RegistrationDetails {
     pub email: String,
     pub password: String,
     pub confirm_password: String,
+    pub cf_token: Option<String>,
     pub sub: Option<String>,
 }
 
@@ -279,6 +282,7 @@ pub async fn register(
     Json(registration_details): Json<RegistrationDetails>,
 ) -> Result<Json<ApiResponse>, AppError> {
     // Validate all the fields
+    validate_cf_token(&registration_details.cf_token, state.clone()).await?;
     validate_email(&registration_details.email)?;
     validate_username(&registration_details.username)?;
     validate_password(&registration_details.password)?;
@@ -388,6 +392,7 @@ pub async fn google_login(
                 email,
                 password: String::new(),
                 confirm_password: String::new(),
+                cf_token: None,
                 sub: Some(claims.sub),
             };
             if verified {

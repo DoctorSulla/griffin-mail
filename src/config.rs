@@ -110,6 +110,8 @@ pub struct ServerConfig {
     pub email_tld: String,
     pub no_reply_email_prefix: String,
     pub registration_email_prefix: String,
+    pub turnstile_secret: Option<String>,
+    pub turnstile_verify_url: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -209,10 +211,13 @@ impl Config {
             env::var("AXUMATIC_SMTP_PASSWORD").expect("AXUMATIC_SMTP_PASSWORD variable not set");
         let hmac_secret =
             env::var("AXUMATIC_HMAC_SECRET").expect("AXUMATIC_HMAC_SECRET variable not set");
+        let turnstile_secret = env::var("AXUMATIC_TURNSTILE_SECRET")
+            .expect("AXUMATIC_TURNSTILE_SECRET variable not set");
 
         self.database.password = Some(pg_password);
         self.email.password = Some(smtp_password);
         self.server.hmac_secret = Some(hmac_secret);
+        self.server.turnstile_secret = Some(turnstile_secret);
     }
 
     pub fn get_email_domain(&self) -> String {

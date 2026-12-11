@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { api } from '$lib/api';
 	import GoogleSignIn from '$lib/GoogleSignIn.svelte';
+	import Turnstile from '$lib/Turnstile.svelte';
 
 	let email = '';
 	let username = '';
@@ -9,14 +10,20 @@
 	let confirmPassword = '';
 	let loading = false;
 	let error = '';
+	let cfToken = '';
+	let cfFailed = $state(false);
 
 	async function handleRegister() {
+	if(cfFailed) {
+		return;
+	}
 		loading = true;
 		let result = await api.register({
 			username: username,
 			email: email,
 			password: password,
-			confirm_password: confirmPassword
+			confirm_password: confirmPassword,
+			cf_token: cfToken
 		});
 
 		if (result.response_type == 'Error') {
@@ -26,6 +33,15 @@
 			goto('/login');
 		}
 		loading = false;
+	}
+
+	function handleTurnstileSuccess(token: string) {
+		cfToken = token;
+	}
+
+	function handleTurnstileError() {
+		error = "You failed the Cloudflare turnstile check";
+		cfFailed = true;
 	}
 </script>
 
@@ -96,6 +112,7 @@
 						bind:value={confirmPassword}
 					/>
 				</div>
+				<input type="hidden" id="cfToken" name="cfToken" bind:value={cfToken} />
 			</div>
 
 			{#if error}
@@ -111,6 +128,7 @@
 					{loading ? 'Creating account...' : 'Create account'}
 				</button>
 			</div>
+				<Turnstile errorCallback={handleTurnstileError} successCallback={handleTurnstileSuccess} />
 		</form>
 
 		<GoogleSignIn />

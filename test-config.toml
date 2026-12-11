@@ -19,6 +19,7 @@ server_url = "http://localhost:3000"
 email_tld = "wltc.club"
 no_reply_email_prefix = "no-reply"
 registration_email_prefix = "registration"
+turnstile_verify_url = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 
 [aws]
 region = "eu-west-1"

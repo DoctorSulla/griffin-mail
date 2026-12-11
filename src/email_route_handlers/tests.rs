@@ -49,6 +49,8 @@ async fn test_state(pool: PgPool) -> Arc<AppState> {
                 email_tld: String::from("tld.com"),
                 no_reply_email_prefix: String::from("no-reply"),
                 registration_email_prefix: String::from("registration"),
+                turnstile_secret: None,
+                turnstile_verify_url: String::new(),
             },
             database: DatabaseConfig {
                 pool_size: 1,

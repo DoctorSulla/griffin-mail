@@ -33,10 +33,7 @@ export interface ListWithRecipients {
 
 export type ListPermission = 'read' | 'write' | 'send' | 'change_permission';
 export type GlobalPermission =
-	| 'manage_list'
-	| 'manage_recipient'
-	| 'change_permission'
-	| 'manage_media';
+	'manage_list' | 'manage_recipient' | 'change_permission' | 'manage_media';
 
 export interface UserPermission {
 	user_email: string;
@@ -64,6 +61,7 @@ export interface RegisterRequest {
 	username: string;
 	password: string;
 	confirm_password: string;
+	cf_token: string;
 }
 
 export interface SetupStatus {
