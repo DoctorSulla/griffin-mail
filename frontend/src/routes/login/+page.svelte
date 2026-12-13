@@ -2,26 +2,46 @@
 	import { goto } from '$app/navigation';
 	import { api } from '$lib/api';
 	import GoogleSignIn from '$lib/GoogleSignIn.svelte';
+	import Turnstile from '$lib/Turnstile.svelte';
 
 	let email = '';
 	let password = '';
 	let loading = false;
 	let error = '';
+	let cfToken = '';
+	let cfFailed = false;
+	let turnstileWidget: Turnstile;
 
 	async function handleLogin() {
+		if (cfFailed) {
+			return;
+		}
 		loading = true;
 		let result = await api.login({
 			email: email,
-			password: password
+			password: password,
+			cf_token: cfToken
 		});
 
 		if (result.response_type == 'Error') {
 			error = result.message;
+			cfToken = '';
+			turnstileWidget?.reset();
 		} else {
 			error = '';
 			goto('/profile');
 		}
 		loading = false;
+	}
+
+	function handleTurnstileSuccess(token: string) {
+		cfToken = token;
+		cfFailed = false;
+	}
+
+	function handleTurnstileError() {
+		error = 'You failed the Cloudflare turnstile check';
+		cfFailed = true;
 	}
 </script>
 
@@ -66,6 +86,7 @@
 						bind:value={password}
 					/>
 				</div>
+				<input type="hidden" id="cfToken" name="cfToken" bind:value={cfToken} />
 			</div>
 
 			{#if error}
@@ -87,6 +108,11 @@
 					{loading ? 'Signing in...' : 'Sign in'}
 				</button>
 			</div>
+			<Turnstile
+				bind:this={turnstileWidget}
+				errorCallback={handleTurnstileError}
+				successCallback={handleTurnstileSuccess}
+			/>
 		</form>
 		<GoogleSignIn />
 	</div>

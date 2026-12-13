@@ -152,7 +152,11 @@ async fn create_valid_reg(port: u16) -> (String, String, String, Response) {
 async fn login(email: String, password: String, port: u16) -> Option<String> {
     let url = format!("{}:{}/account/login", SERVER_URL, port);
     let client = Client::new();
-    let login_details = LoginDetails { email, password };
+    let login_details = LoginDetails {
+        email,
+        password,
+        cf_token: Some(VALID_TURNSTILE_TOKEN.to_string()),
+    };
     let login_json = serde_json::to_string(&login_details).unwrap();
     let response = client
         .post(url)
@@ -189,6 +193,68 @@ async fn login_success() {
     let (username, email, password, _response) = create_valid_reg(port).await;
     let login = login(email.clone(), password, port).await;
     assert!(login.is_some());
+    let _ = delete_reg(username, email).await;
+}
+
+#[tokio::test]
+async fn login_missing_turnstile_token() {
+    let port = run_test_app().await;
+    let (username, email, password, _response) = create_valid_reg(port).await;
+    let client = Client::new();
+    let url = format!("{}:{}/account/login", SERVER_URL, port);
+    let login_details = LoginDetails {
+        email: email.clone(),
+        password,
+        cf_token: None,
+    };
+    let login_json = serde_json::to_string(&login_details).unwrap();
+
+    let response = client
+        .post(url)
+        .body(login_json)
+        .header("Content-Type", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let body: ApiResponse = response.json().await.unwrap();
+    assert_eq!(body.response_type, ResponseType::Error);
+    assert_eq!(
+        body.message,
+        "Failed to validate Cloudflare turnstile token"
+    );
+    let _ = delete_reg(username, email).await;
+}
+
+#[tokio::test]
+async fn login_invalid_turnstile_token() {
+    let port = run_test_app().await;
+    let (username, email, password, _response) = create_valid_reg(port).await;
+    let client = Client::new();
+    let url = format!("{}:{}/account/login", SERVER_URL, port);
+    let login_details = LoginDetails {
+        email: email.clone(),
+        password,
+        cf_token: Some("invalid-turnstile-token".to_string()),
+    };
+    let login_json = serde_json::to_string(&login_details).unwrap();
+
+    let response = client
+        .post(url)
+        .body(login_json)
+        .header("Content-Type", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let body: ApiResponse = response.json().await.unwrap();
+    assert_eq!(body.response_type, ResponseType::Error);
+    assert_eq!(
+        body.message,
+        "Failed to validate Cloudflare turnstile token"
+    );
     let _ = delete_reg(username, email).await;
 }
 
@@ -629,6 +695,7 @@ async fn check_max_login_attempts() {
     let login_details = LoginDetails {
         email: email.clone(),
         password,
+        cf_token: Some(VALID_TURNSTILE_TOKEN.to_string()),
     };
     let login_json = serde_json::to_string(&login_details).unwrap();
     let response: ApiResponse = client

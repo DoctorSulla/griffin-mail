@@ -54,6 +54,7 @@ export interface GoogleLoginRequest {
 export interface LoginRequest {
 	email: string;
 	password: string;
+	cf_token: string;
 }
 
 export interface RegisterRequest {

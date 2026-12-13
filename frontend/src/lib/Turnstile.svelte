@@ -13,8 +13,35 @@
 	const siteKey = '0x4AAAAAAGqYzCg0i5GVr25n';
 
 	let turnstileContainer: HTMLElement;
-	onMount(async () => {
-		let check = document.getElementById('cloudflare-turnstile-script');
+	let widgetId: string | undefined;
+
+	function renderWidget() {
+		if (!turnstileContainer || typeof turnstile === 'undefined') {
+			return;
+		}
+
+		const options = {
+			theme: 'light',
+			sitekey: siteKey,
+			callback: function (token: string) {
+				successCallback(token);
+			},
+			'error-callback': function (error: string) {
+				errorCallback(error);
+			}
+		};
+
+		widgetId = turnstile.render(turnstileContainer, options);
+	}
+
+	export function reset() {
+		if (widgetId && typeof turnstile !== 'undefined') {
+			turnstile.reset(widgetId);
+		}
+	}
+
+	onMount(() => {
+		let check = document.getElementById('cloudflare-turnstile-script') as HTMLScriptElement | null;
 		if (!check) {
 			const script = document.createElement('script');
 			script.id = 'cloudflare-turnstile-script';
@@ -22,23 +49,22 @@
 			script.async = true;
 			script.defer = true;
 
-			script.onload = () => {
-				let options = {
-					theme: 'light',
-					sitekey: siteKey,
-					callback: function (token: string) {
-						successCallback(token);
-					}
-				};
-
-				options['error-callback'] = function (error: string) {
-					errorCallback(error);
-				};
-
-				turnstile.render(turnstileContainer, options);
-			};
+			script.addEventListener('load', renderWidget);
 			document.head.appendChild(script);
+		} else if (typeof turnstile !== 'undefined') {
+			renderWidget();
+		} else {
+			check.addEventListener('load', renderWidget);
 		}
+
+		return () => {
+			const script = document.getElementById('cloudflare-turnstile-script');
+			script?.removeEventListener('load', renderWidget);
+			if (widgetId && typeof turnstile !== 'undefined') {
+				turnstile.remove(widgetId);
+				widgetId = undefined;
+			}
+		};
 	});
 </script>
 

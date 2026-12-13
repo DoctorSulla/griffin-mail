@@ -262,6 +262,7 @@ impl FromRequestParts<Arc<AppState>> for User {
 pub struct LoginDetails {
     pub email: String,
     pub password: String,
+    pub cf_token: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -442,6 +443,8 @@ pub async fn login(
     State(state): State<Arc<AppState>>,
     Json(login_details): Json<LoginDetails>,
 ) -> Result<(HeaderMap, Json<ApiResponse>), AppError> {
+    validate_cf_token(&login_details.cf_token, state.clone()).await?;
+
     let user = sqlx::query_as::<_, User>("SELECT * FROM users WHERE email = $1")
         .bind(&login_details.email)
         .fetch_optional(&state.db_connection_pool)
