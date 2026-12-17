@@ -57,6 +57,12 @@ impl From<GlobalPermission> for String {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct Template {
+    id: i32,
+    html: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct UnsubscribeRequest {
     unsubscribe_text: String,
     unsubscribe_signature: String,
@@ -106,6 +112,7 @@ pub struct ListEmailRequest {
     pub body: String,
     pub from: Option<String>,
     pub reply_to: Option<String>,
+    pub template_id: Option<i32>
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -427,7 +434,15 @@ pub async fn send_email_to_list(
         if payload.body.len() > 100000 {
             return Err(ErrorList::MarkdownTooLong.into());
         }
-        let body_html = markdown::to_html(&payload.body);
+
+        let mut body_html = markdown::to_html(&payload.body);
+
+        if let Some(template_id) = payload.template_id {
+            let template_result = sqlx::query_as!(Template,"SELECT id,html FROM email_templates WHERE id = $1",template_id).fetch_one(&state.db_connection_pool).await;
+            if let Ok(template) = template_result {
+                body_html = template.html.replace("{$BODY}",&body_html);
+            }
+        }
 
         tokio::spawn(async move {
             let mut recipients_iter = recipients.into_iter();
