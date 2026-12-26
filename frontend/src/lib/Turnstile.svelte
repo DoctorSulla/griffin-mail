@@ -5,7 +5,15 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 
-	let { successCallback, errorCallback } = $props();
+	let {
+		successCallback,
+		errorCallback,
+		expiredCallback
+	}: {
+		successCallback: (token: string) => void;
+		errorCallback: (error: string) => void;
+		expiredCallback?: () => void;
+	} = $props();
 
 	// Test
 	//const siteKey = '1x00000000000000000000AA';
@@ -28,6 +36,14 @@
 			},
 			'error-callback': function (error: string) {
 				errorCallback(error);
+			},
+			'expired-callback': function () {
+				expiredCallback?.();
+				reset();
+			},
+			'timeout-callback': function () {
+				expiredCallback?.();
+				reset();
 			}
 		};
 
@@ -45,7 +61,7 @@
 		if (!check) {
 			const script = document.createElement('script');
 			script.id = 'cloudflare-turnstile-script';
-			script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+			script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 			script.async = true;
 			script.defer = true;
 

@@ -4,19 +4,21 @@
 	import GoogleSignIn from '$lib/GoogleSignIn.svelte';
 	import Turnstile from '$lib/Turnstile.svelte';
 
-	let email = '';
-	let username = '';
-	let password = '';
-	let confirmPassword = '';
-	let loading = false;
-	let error = '';
-	let cfToken = '';
+	let email = $state('');
+	let username = $state('');
+	let password = $state('');
+	let confirmPassword = $state('');
+	let loading = $state(false);
+	let error = $state('');
+	let cfToken = $state('');
 	let cfFailed = $state(false);
+	let turnstileWidget = $state<Turnstile>();
 
-	async function handleRegister() {
-	if(cfFailed) {
-		return;
-	}
+	async function handleRegister(event: SubmitEvent) {
+		event.preventDefault();
+		if (cfFailed || !cfToken) {
+			return;
+		}
 		loading = true;
 		let result = await api.register({
 			username: username,
@@ -28,6 +30,8 @@
 
 		if (result.response_type == 'Error') {
 			error = result.message;
+			cfToken = '';
+			turnstileWidget?.reset();
 		} else {
 			error = '';
 			goto('/login');
@@ -37,11 +41,17 @@
 
 	function handleTurnstileSuccess(token: string) {
 		cfToken = token;
+		cfFailed = false;
 	}
 
 	function handleTurnstileError() {
-		error = "You failed the Cloudflare turnstile check";
+		error = 'You failed the Cloudflare turnstile check';
+		cfToken = '';
 		cfFailed = true;
+	}
+
+	function handleTurnstileExpired() {
+		cfToken = '';
 	}
 </script>
 
@@ -56,7 +66,7 @@
 				</a>
 			</p>
 		</div>
-		<form class="mt-8 space-y-6" on:submit|preventDefault={handleRegister}>
+		<form class="mt-8 space-y-6" onsubmit={handleRegister}>
 			<div class="space-y-4">
 				<div>
 					<label for="email" class="block text-sm font-medium text-gray-700"> Email address </label>
@@ -122,13 +132,18 @@
 			<div>
 				<button
 					type="submit"
-					disabled={loading}
+					disabled={loading || !cfToken || cfFailed}
 					class="group relative mx-auto flex w-full max-w-[400px] justify-center rounded-md border border-transparent bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
 				>
 					{loading ? 'Creating account...' : 'Create account'}
 				</button>
 			</div>
-				<Turnstile errorCallback={handleTurnstileError} successCallback={handleTurnstileSuccess} />
+			<Turnstile
+				bind:this={turnstileWidget}
+				errorCallback={handleTurnstileError}
+				expiredCallback={handleTurnstileExpired}
+				successCallback={handleTurnstileSuccess}
+			/>
 		</form>
 
 		<GoogleSignIn />

@@ -13,7 +13,7 @@
 	let turnstileWidget: Turnstile;
 
 	async function handleLogin() {
-		if (cfFailed) {
+		if (cfFailed || !cfToken) {
 			return;
 		}
 		loading = true;
@@ -41,7 +41,12 @@
 
 	function handleTurnstileError() {
 		error = 'You failed the Cloudflare turnstile check';
+		cfToken = '';
 		cfFailed = true;
+	}
+
+	function handleTurnstileExpired() {
+		cfToken = '';
 	}
 </script>
 
@@ -102,7 +107,7 @@
 			<div>
 				<button
 					type="submit"
-					disabled={loading}
+					disabled={loading || !cfToken || cfFailed}
 					class="group relative mx-auto flex w-full max-w-[400px] justify-center rounded-md border border-transparent bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
 				>
 					{loading ? 'Signing in...' : 'Sign in'}
@@ -111,6 +116,7 @@
 			<Turnstile
 				bind:this={turnstileWidget}
 				errorCallback={handleTurnstileError}
+				expiredCallback={handleTurnstileExpired}
 				successCallback={handleTurnstileSuccess}
 			/>
 		</form>

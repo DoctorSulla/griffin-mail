@@ -1,8 +1,16 @@
 use crate::AppState;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 use tracing::{Level, event};
 use uuid::Uuid;
+
+static TURNSTILE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("Unable to build Turnstile HTTP client")
+});
 
 #[derive(Serialize, Deserialize)]
 struct CfValidationRequest {
@@ -14,6 +22,8 @@ struct CfValidationRequest {
 #[derive(Serialize, Deserialize)]
 struct CfValidationResponse {
     success: bool,
+    #[serde(rename = "error-codes", default)]
+    error_codes: Vec<String>,
 }
 
 use super::ErrorList;
@@ -35,11 +45,12 @@ async fn verify_cf_token_with_endpoint(
     turnstile_secret: Option<&str>,
     endpoint: &str,
 ) -> Result<bool, ErrorList> {
-    let Some(token) = cf_token.as_ref() else {
+    let Some(token) = cf_token.as_ref().filter(|t| !t.trim().is_empty()) else {
         return Err(ErrorList::InvalidTurnstileToken);
     };
 
     let Some(secret) = turnstile_secret else {
+        event!(Level::WARN, "Turnstile secret is not configured");
         return Err(ErrorList::InvalidTurnstileToken);
     };
 
@@ -49,20 +60,30 @@ async fn verify_cf_token_with_endpoint(
         idempotency_key: Uuid::new_v4(),
     };
 
-    let client = reqwest::Client::new();
-    let res: CfValidationResponse = client
+    let res: CfValidationResponse = TURNSTILE_CLIENT
         .post(endpoint)
         .json(&cf_validation_request)
         .send()
         .await
-        .map_err(|_e| ErrorList::InvalidTurnstileToken)?
+        .map_err(|error| {
+            event!(Level::WARN, error = ?error, "Turnstile siteverify request failed");
+            ErrorList::InvalidTurnstileToken
+        })?
         .json()
         .await
-        .map_err(|_e| ErrorList::InvalidTurnstileToken)?;
+        .map_err(|error| {
+            event!(Level::WARN, error = ?error, "Failed to parse Turnstile siteverify response");
+            ErrorList::InvalidTurnstileToken
+        })?;
 
     if res.success {
         Ok(true)
     } else {
+        event!(
+            Level::WARN,
+            error_codes = ?res.error_codes,
+            "Turnstile token rejected by siteverify"
+        );
         Err(ErrorList::InvalidTurnstileToken)
     }
 }
@@ -147,7 +168,14 @@ mod tests {
                 let captured = captured_for_handler.clone();
                 async move {
                     *captured.lock().unwrap() = Some(req);
-                    Json(CfValidationResponse { success })
+                    Json(CfValidationResponse {
+                        success,
+                        error_codes: if success {
+                            Vec::new()
+                        } else {
+                            vec!["invalid-input-response".to_string()]
+                        },
+                    })
                 }
             }),
         );
@@ -174,6 +202,18 @@ mod tests {
     async fn turnstile_validation_rejects_missing_token() {
         let result = verify_cf_token_with_endpoint(
             &None,
+            Some("test-secret"),
+            "http://127.0.0.1:1/siteverify",
+        )
+        .await;
+
+        assert!(matches!(result, Err(ErrorList::InvalidTurnstileToken)));
+    }
+
+    #[tokio::test]
+    async fn turnstile_validation_rejects_empty_token() {
+        let result = verify_cf_token_with_endpoint(
+            &Some("   ".to_string()),
             Some("test-secret"),
             "http://127.0.0.1:1/siteverify",
         )
