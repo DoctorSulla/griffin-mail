@@ -170,7 +170,7 @@ mod tests {
     };
     use crate::default_route_handlers::{VerificationDetails, verify_email};
     use aws_config::{BehaviorVersion, Region};
-    use lettre::SmtpTransport;
+    use lettre::{AsyncSmtpTransport, Tokio1Executor};
     use sqlx::PgPool;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -178,7 +178,7 @@ mod tests {
 
     async fn test_state_with_smtp(
         pool: PgPool,
-        email_connection_pool: SmtpTransport,
+        email_connection_pool: AsyncSmtpTransport<Tokio1Executor>,
         send_emails: bool,
     ) -> Arc<AppState> {
         let aws = AwsConfig {
@@ -240,7 +240,7 @@ mod tests {
     async fn test_state(pool: PgPool) -> Arc<AppState> {
         test_state_with_smtp(
             pool,
-            SmtpTransport::builder_dangerous("localhost").build(),
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("localhost").build(),
             false,
         )
         .await
@@ -347,7 +347,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn create_administrator_sends_verification_email(pool: PgPool) {
         let (smtp_port, smtp_handle) = spawn_mock_smtp_server();
-        let transport = SmtpTransport::builder_dangerous("127.0.0.1")
+        let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
             .port(smtp_port)
             .build();
         let state = test_state_with_smtp(pool.clone(), transport, true).await;

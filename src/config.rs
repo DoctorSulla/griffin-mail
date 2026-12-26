@@ -1,6 +1,6 @@
 use aws_config::SdkConfig;
 use lettre::{
-    SmtpTransport,
+    AsyncSmtpTransport, Tokio1Executor,
     transport::smtp::{
         PoolConfig,
         authentication::{Credentials, Mechanism},
@@ -17,7 +17,7 @@ use sqlx::{Pool, Postgres, postgres::PgPoolOptions};
 
 pub struct AppState {
     pub db_connection_pool: Pool<Postgres>,
-    pub email_connection_pool: SmtpTransport,
+    pub email_connection_pool: AsyncSmtpTransport<Tokio1Executor>,
     pub config: Config,
     pub aws_sdk_config: SdkConfig,
     pub email_token_bucket: Semaphore,
@@ -169,8 +169,8 @@ pub fn get_config() -> Config {
 }
 
 impl Config {
-    pub fn get_email_pool(&self) -> SmtpTransport {
-        SmtpTransport::starttls_relay(self.email.server_url.as_str())
+    pub fn get_email_pool(&self) -> AsyncSmtpTransport<Tokio1Executor> {
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(self.email.server_url.as_str())
             .expect("Unable to create email connection pool")
             // Add credentials for authentication
             .credentials(Credentials::new(

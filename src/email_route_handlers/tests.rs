@@ -3,7 +3,7 @@ use crate::config::{
     AwsConfig, Config, DatabaseConfig, MediaConfig, RuntimeEnvironment, ServerConfig, SmtpConfig,
 };
 use aws_config::{BehaviorVersion, Region};
-use lettre::SmtpTransport;
+use lettre::{AsyncSmtpTransport, Tokio1Executor};
 use sqlx::{PgPool, Row};
 use tokio::sync::Semaphore;
 
@@ -35,7 +35,8 @@ async fn test_state(pool: PgPool) -> Arc<AppState> {
 
     Arc::new(AppState {
         db_connection_pool: pool,
-        email_connection_pool: SmtpTransport::builder_dangerous("localhost").build(),
+        email_connection_pool: AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("localhost")
+            .build(),
         config: Config {
             environment: RuntimeEnvironment::Test,
             server: ServerConfig {
@@ -378,6 +379,8 @@ fn test_generate_unsubscribe_link_different_emails() {
 
 #[tokio::test]
 async fn test_max_length_md() {
+    let pool = PgPool::connect_lazy("postgres://localhost/test").unwrap();
+    let state = test_state(pool).await;
     let mut long_string = String::with_capacity(100000);
     let mut i = 0;
     while i < 100000 {
@@ -385,9 +388,13 @@ async fn test_max_length_md() {
         i += 1;
     }
     assert!(
-        md_to_html(Json(Markdown {
-            markdown: long_string
-        }))
+        md_to_html(
+            State(state),
+            Json(Markdown {
+                markdown: long_string,
+                template_id: None,
+            })
+        )
         .await
         .is_ok()
     )
@@ -395,6 +402,8 @@ async fn test_max_length_md() {
 
 #[tokio::test]
 async fn test_exceeded_max_length_md() {
+    let pool = PgPool::connect_lazy("postgres://localhost/test").unwrap();
+    let state = test_state(pool).await;
     let mut long_string = String::with_capacity(100000);
     let mut i = 0;
     while i < 100001 {
@@ -402,12 +411,121 @@ async fn test_exceeded_max_length_md() {
         i += 1;
     }
     assert!(
-        md_to_html(Json(Markdown {
-            markdown: long_string
-        }))
+        md_to_html(
+            State(state),
+            Json(Markdown {
+                markdown: long_string,
+                template_id: None,
+            })
+        )
         .await
         .is_err()
     )
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn templates_can_be_listed_and_applied_in_preview(pool: PgPool) {
+    let newsletter_id: i32 = sqlx::query(
+        "INSERT INTO email_templates (name, html) VALUES ($1, $2) RETURNING id",
+    )
+    .bind("Newsletter")
+    .bind("<div class=\"wrap\"><h1>Hi {$NAME}</h1>{$BODY}<a href=\"{$UNSUBSCRIBE_URL}\">Unsubscribe</a></div>")
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .get("id");
+
+    let announcement_id: i32 = sqlx::query(
+        "INSERT INTO email_templates (name, html) VALUES ($1, $2) RETURNING id",
+    )
+    .bind("Announcement")
+    .bind("<section>{$BODY}</section>")
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .get("id");
+
+    let state = test_state(pool).await;
+
+    let Json(templates) = expect_ok(get_templates(State(state.clone())).await).await;
+    assert_eq!(templates.len(), 2);
+    assert_eq!(templates[0].id, announcement_id);
+    assert_eq!(templates[0].name, "Announcement");
+    assert_eq!(templates[1].id, newsletter_id);
+    assert_eq!(templates[1].name, "Newsletter");
+
+    let (_, Json(plain)) = expect_ok(
+        md_to_html(
+            State(state.clone()),
+            Json(Markdown {
+                markdown: "Hello **world**".to_string(),
+                template_id: None,
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(plain.html, "<p>Hello <strong>world</strong></p>");
+
+    let (_, Json(templated)) = expect_ok(
+        md_to_html(
+            State(state),
+            Json(Markdown {
+                markdown: "Hello **world**".to_string(),
+                template_id: Some(newsletter_id),
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        templated.html,
+        "<div class=\"wrap\"><h1>Hi Recipient</h1><p>Hello <strong>world</strong></p><a href=\"#\">Unsubscribe</a></div>"
+    );
+}
+
+#[test]
+fn render_email_body_uses_default_wrapper_only_without_template_and_ensures_name_and_unsubscribe() {
+    let plain = render_email_body(
+        "<p>Hello</p>",
+        None,
+        "Alice <Admin>",
+        "https://example.com/unsub",
+    );
+    assert_eq!(
+        plain,
+        "<p>Hi Alice &lt;Admin&gt;,</p><p>Hello</p><p><i>Don't want to receive these emails? Click <a href='https://example.com/unsub'>here</a> to unsubscribe.</i></p>"
+    );
+
+    let full_template = Template {
+        id: 1,
+        html: "<table><tr><td>Dear {$NAME}</td><td>{$BODY}</td><td><a href='{$UNSUBSCRIBE_URL}'>Bye</a></td></tr></table>".to_string(),
+    };
+    let rendered_full = render_email_body(
+        "<p>Hello</p>",
+        Some(&full_template),
+        "Bob",
+        "https://example.com/unsub",
+    );
+    assert_eq!(
+        rendered_full,
+        "<table><tr><td>Dear Bob</td><td><p>Hello</p></td><td><a href='https://example.com/unsub'>Bye</a></td></tr></table>"
+    );
+
+    let minimal_template = Template {
+        id: 2,
+        html: "<main>{$BODY}</main>".to_string(),
+    };
+    let rendered_minimal = render_email_body(
+        "<p>Hello</p>",
+        Some(&minimal_template),
+        "Bob",
+        "https://example.com/unsub",
+    );
+    assert_eq!(
+        rendered_minimal,
+        "<main><p>Hi Bob,</p><p>Hello</p><p><i>Don't want to receive these emails? Click <a href='https://example.com/unsub'>here</a> to unsubscribe.</i></p></main>"
+    );
 }
 
 #[test]

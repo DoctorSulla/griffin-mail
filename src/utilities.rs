@@ -2,7 +2,7 @@ use argon2::{
     Argon2,
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
 };
-use lettre::{Message, Transport, message::header::ContentType};
+use lettre::{AsyncTransport, Message, message::header::ContentType};
 use rand::{Rng, thread_rng};
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +42,7 @@ pub async fn send_email(state: Arc<AppState>, email: Email) -> Result<(), anyhow
             .body(email.body)?;
 
         //Send the email via remote relay
-        state.email_connection_pool.send(&message)?;
+        state.email_connection_pool.send(message).await?;
     }
     Ok(())
 }

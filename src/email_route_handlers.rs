@@ -56,10 +56,16 @@ impl From<GlobalPermission> for String {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, sqlx::FromRow)]
 pub struct Template {
     id: i32,
     html: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct EmailTemplate {
+    pub id: i32,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -129,6 +135,8 @@ pub struct S3UploadDetails {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Markdown {
     pub markdown: String,
+    #[serde(default)]
+    pub template_id: Option<i32>,
 }
 
 fn log_permission_denied(
@@ -403,6 +411,93 @@ fn generate_unsubscribe_link(server_url: &str, email: &str, hmac_secret: &str) -
     )
 }
 
+fn escape_html(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+async fn load_template(pool: &sqlx::PgPool, template_id: Option<i32>) -> Option<Template> {
+    let template_id = template_id?;
+    match sqlx::query_as!(
+        Template,
+        "SELECT id,html FROM email_templates WHERE id = $1",
+        template_id
+    )
+    .fetch_one(pool)
+    .await
+    {
+        Ok(template) => Some(template),
+        Err(error) => {
+            event!(
+                Level::WARN,
+                template_id,
+                error = ?error,
+                "Failed to load email template; falling back to default layout"
+            );
+            None
+        }
+    }
+}
+
+fn render_email_body(
+    body_html: &str,
+    template: Option<&Template>,
+    recipient_name: &str,
+    unsubscribe_link: &str,
+) -> String {
+    let escaped_name = escape_html(recipient_name);
+    let default_greeting = format!("<p>Hi {},</p>", escaped_name);
+    let default_unsubscribe = format!(
+        "<p><i>Don't want to receive these emails? Click <a href='{}'>here</a> to unsubscribe.</i></p>",
+        unsubscribe_link
+    );
+
+    match template {
+        Some(template) => {
+            let has_name = template.html.contains("{$NAME}");
+            let has_unsubscribe = template.html.contains("{$UNSUBSCRIBE_URL}");
+
+            let mut inner_body = String::new();
+            if !has_name {
+                inner_body.push_str(&default_greeting);
+            }
+            inner_body.push_str(body_html);
+            if !has_unsubscribe {
+                inner_body.push_str(&default_unsubscribe);
+            }
+
+            template
+                .html
+                .replace("{$BODY}", &inner_body)
+                .replace("{$NAME}", &escaped_name)
+                .replace("{$UNSUBSCRIBE_URL}", unsubscribe_link)
+        }
+        None => format!("{}{}{}", default_greeting, body_html, default_unsubscribe),
+    }
+}
+
+pub async fn get_templates(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<EmailTemplate>>, AppError> {
+    let templates = sqlx::query_as::<_, EmailTemplate>(
+        "SELECT id, name FROM email_templates ORDER BY name, id",
+    )
+    .fetch_all(&state.db_connection_pool)
+    .await?;
+
+    Ok(Json(templates))
+}
+
 pub async fn send_email_to_list(
     State(state): State<Arc<AppState>>,
     user: VerifiedEmailUser,
@@ -435,51 +530,42 @@ pub async fn send_email_to_list(
             return Err(ErrorList::MarkdownTooLong.into());
         }
 
-        let mut body_html = markdown::to_html(&payload.body);
-
-        if let Some(template_id) = payload.template_id {
-            let template_result = sqlx::query_as!(Template,"SELECT id,html FROM email_templates WHERE id = $1",template_id).fetch_one(&state.db_connection_pool).await;
-            if let Ok(template) = template_result {
-                body_html = template.html.replace("{$BODY}",&body_html);
-            }
-        }
+        let body_html = markdown::to_html(&payload.body);
+        let template = load_template(&state.db_connection_pool, payload.template_id).await;
 
         tokio::spawn(async move {
-            let mut recipients_iter = recipients.into_iter();
-            loop {
-                let acquire = state.email_token_bucket.acquire().await;
-                if let Ok(permit) = acquire {
-                    if let Some(recipient) = recipients_iter.next() {
-                        let body = {
-                            let unsubscribe_link = generate_unsubscribe_link(
-                                &server_url,
-                                &recipient.email,
-                                &hmac_secret,
-                            );
-                            format!(
-                                "<p>Hi {},</p>{}<p><i>Don't want to receive these emails? Click <a href='{}'>here</a> to unsubscribe.</i></p>",
-                                recipient.name, body_html, unsubscribe_link
-                            )
-                        };
+            for recipient in recipients {
+                let Ok(permit) = state.email_token_bucket.acquire().await else {
+                    event!(
+                        Level::WARN,
+                        "Email token bucket closed; stopping list send"
+                    );
+                    break;
+                };
+                let unsubscribe_link =
+                    generate_unsubscribe_link(&server_url, &recipient.email, &hmac_secret);
+                let body = render_email_body(
+                    &body_html,
+                    template.as_ref(),
+                    &recipient.name,
+                    &unsubscribe_link,
+                );
 
-                        let email = Email {
-                            to: recipient.email,
-                            from: from.clone(),
-                            subject: payload.subject.clone(),
-                            body,
-                            reply_to: Some(reply_to.clone()),
-                        };
-                        // TODO Currently if email sending fails this is logged but not retried ot
-                        // surfaced to the user
-                        send_email(state.clone(), email).await.unwrap_or_else(|e| {
-                            event!(Level::WARN, "Failed to send email due to {:?}", e);
-                        });
-                        permit.forget();
-                    } else {
-                        event!(Level::INFO, "Finished sending emails to list");
-                    }
-                }
+                let email = Email {
+                    to: recipient.email,
+                    from: from.clone(),
+                    subject: payload.subject.clone(),
+                    body,
+                    reply_to: Some(reply_to.clone()),
+                };
+                // TODO Currently if email sending fails this is logged but not retried or
+                // surfaced to the user
+                send_email(state.clone(), email).await.unwrap_or_else(|e| {
+                    event!(Level::WARN, "Failed to send email due to {:?}", e);
+                });
+                permit.forget();
             }
+            event!(Level::INFO, "Finished sending emails to list");
         });
 
         Ok(StatusCode::NO_CONTENT)
@@ -857,12 +943,18 @@ pub async fn unsubscribe(
 }
 
 pub async fn md_to_html(
-    body: Json<Markdown>,
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Markdown>,
 ) -> Result<(StatusCode, Json<EmailPreview>), AppError> {
     if body.markdown.len() > 100000 {
         return Err(ErrorList::MarkdownTooLong.into());
     }
-    let html = markdown::to_html(&body.markdown);
+    let body_html = markdown::to_html(&body.markdown);
+    let template = load_template(&state.db_connection_pool, body.template_id).await;
+    let html = match template.as_ref() {
+        Some(template) => render_email_body(&body_html, Some(template), "Recipient", "#"),
+        None => body_html,
+    };
 
     Ok((StatusCode::OK, Json(EmailPreview { html })))
 }

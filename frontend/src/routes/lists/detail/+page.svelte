@@ -5,6 +5,7 @@
 	import { Image as ImageIcon, FileText } from '@lucide/svelte';
 	import {
 		api,
+		type EmailTemplate,
 		type ListWithRecipients,
 		type MediaObject,
 		type Recipient,
@@ -34,6 +35,7 @@
 	let availableMessage = $state('');
 	let permissionMessage = $state('');
 	let emailPreview = $state('');
+	let previewUsesTemplate = $state(false);
 	let emailView = $state<EmailView>('raw');
 	let previewLoading = $state(false);
 	let previewError = $state('');
@@ -48,6 +50,8 @@
 	let bodySelection: { start: number; end: number } | null = null;
 
 	let tld = $state('');
+	let templates = $state<EmailTemplate[]>([]);
+	let selectedTemplateId = $state('');
 	let email = $state({ subject: '', body: '', from: '', reply_to: '' });
 	let permissionEmail = $state('');
 	let permission: ListPermission = $state('read');
@@ -85,6 +89,23 @@
 		else error = result.message;
 	}
 
+	async function loadTemplates() {
+		const result = await api.getTemplates();
+		if (result.ok && result.data) {
+			templates = result.data;
+		}
+	}
+
+	function getSelectedTemplateId(): number | undefined {
+		return selectedTemplateId ? Number(selectedTemplateId) : undefined;
+	}
+
+	function handleTemplateChange() {
+		if (emailView === 'preview') {
+			selectEmailView('preview');
+		}
+	}
+
 	async function loadAvailable() {
 		const result = await api.getAvailableRecipients(listId);
 		if (result.ok) {
@@ -114,7 +135,7 @@
 
 	onMount(async () => {
 		listId = Number(page.url.searchParams.get('id'));
-		await Promise.all([loadList(), loadTld()]);
+		await Promise.all([loadList(), loadTld(), loadTemplates()]);
 		if (details) {
 			await Promise.all([loadAvailable(), loadPermissions(), loadUserEmails()]);
 		}
@@ -154,11 +175,13 @@
 			subject: email.subject,
 			body: email.body,
 			from: email.from || undefined,
-			reply_to: email.reply_to || undefined
+			reply_to: email.reply_to || undefined,
+			template_id: getSelectedTemplateId()
 		});
 		showResult(result, 'Email sent to the list.');
 		if (result.ok) {
 			email = { subject: '', body: '', from: '', reply_to: '' };
+			selectedTemplateId = '';
 			bodySelection = null;
 			selectEmailView('raw');
 		}
@@ -194,6 +217,7 @@
 		// Invalidate requests when leaving the preview or starting a new one.
 		previewRequest += 1;
 		emailPreview = '';
+		previewUsesTemplate = false;
 		previewError = '';
 		previewLoading = false;
 		if (view === 'preview' && email.body.trim()) void showPreview(previewRequest);
@@ -246,12 +270,15 @@
 
 	async function showPreview(request: number) {
 		const markdown = email.body;
+		const templateId = getSelectedTemplateId();
 		previewLoading = true;
-		const result = await api.getEmailPreview({ markdown });
-		if (request !== previewRequest || markdown !== email.body) return;
+		const result = await api.getEmailPreview({ markdown, template_id: templateId });
+		if (request !== previewRequest || markdown !== email.body || templateId !== getSelectedTemplateId())
+			return;
 		previewLoading = false;
 		if (result.ok && typeof result.data?.html === 'string') {
 			emailPreview = result.data.html;
+			previewUsesTemplate = templateId !== undefined;
 		} else {
 			previewError = result.message || 'Could not render the preview. Please try again.';
 		}
@@ -391,6 +418,24 @@
 						class="w-full rounded-md border border-gray-300 px-3 py-2"
 					/>
 					<div>
+						<label for="email-template" class="mb-1 block text-sm font-medium text-gray-700">
+							Template
+						</label>
+						<select
+							id="email-template"
+							bind:value={selectedTemplateId}
+							onchange={handleTemplateChange}
+							class="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm"
+						>
+							<option value="">No template</option>
+							{#each templates as template (template.id)}
+								<option value={String(template.id)}>
+									{template.name.trim() || `Template #${template.id}`}
+								</option>
+							{/each}
+						</select>
+					</div>
+					<div>
 						<div
 							role="tablist"
 							aria-label="Message view"
@@ -454,6 +499,8 @@
 								<p class="text-sm text-gray-500">
 									Write a message in the Raw Markdown tab to preview it.
 								</p>
+							{:else if previewUsesTemplate}
+								<div class="overflow-x-auto">{@html emailPreview}</div>
 							{:else}
 								<div id="email-preview">{@html emailPreview}</div>
 							{/if}

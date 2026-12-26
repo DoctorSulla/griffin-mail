@@ -4,6 +4,12 @@ const API_BASE_URL = dev ? 'http://localhost:3000' : '';
 
 export interface Markdown {
 	markdown: string;
+	template_id?: number;
+}
+
+export interface EmailTemplate {
+	id: number;
+	name: string;
 }
 
 export interface EmailPreview {
@@ -45,6 +51,7 @@ export interface ListEmailRequest {
 	body: string;
 	from?: string;
 	reply_to?: string;
+	template_id?: number;
 }
 
 export interface GoogleLoginRequest {
@@ -63,6 +70,13 @@ export interface RegisterRequest {
 	password: string;
 	confirm_password: string;
 	cf_token: string;
+}
+
+export interface CreateAdministratorRequest {
+	email: string;
+	username: string;
+	password: string;
+	confirm_password: string;
 }
 
 export interface SetupStatus {
@@ -213,7 +227,7 @@ export const api = {
 		return resourceCall('/stats');
 	},
 
-	async createAdministrator(userData: RegisterRequest): Promise<ApiResponse> {
+	async createAdministrator(userData: CreateAdministratorRequest): Promise<ApiResponse> {
 		return apiCall('/setup/administrator', 'POST', userData);
 	},
 
@@ -311,6 +325,10 @@ export const api = {
 
 	async getEmailPreview(emailBody: Markdown): Promise<ResourceResult<EmailPreview>> {
 		return resourceCall('/email/mdToHtml', 'POST', emailBody);
+	},
+
+	async getTemplates(): Promise<ResourceResult<EmailTemplate[]>> {
+		return resourceCall('/email/templates');
 	},
 
 	async getEmailTld(): Promise<ResourceResult<EmailTld>> {
